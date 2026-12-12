@@ -1,0 +1,81 @@
+# LivePortrait Studio - 运行时配置
+# Windows 上默认走 TensorRT；macOS 上自动回退到 ONNX（仅用于验证，不做实时直播）
+# 所有路径相对于本工程根目录，跨平台统一用 / 分隔
+
+backend: auto            # auto | trt | onnx
+
+paths:
+  vendor_root: vendor/FasterLivePortrait
+  trt_cfg: configs/trt_infer.yaml
+  onnx_cfg: configs/onnx_infer.yaml
+  mask_template: assets/mask_template.png
+  source_image: assets/source/portrait.png
+  log_dir: logs
+  out_dir: out
+
+capture:
+  camera_index: 0
+  width: 1280
+  height: 720
+  target_fps: 30
+
+output:
+  mode: virtualcam       # virtualcam | window
+  width: 1280
+  height: 720
+  fps: 30
+  window_name: LivePortraitStudio-Output
+  show_preview: false     # 是否额外弹出本地预览窗
+
+# 传给 FasterLivePortrait 的参数（会覆盖 vendor 自带 yaml）
+portrait:
+  flag_stitching: true
+  flag_relative_motion: true
+  flag_pasteback: false        # 关键：官方 pasteback 贴回源照片，我们要贴回摄像头帧，故关闭
+  flag_normalize_lip: true
+  flag_eye_retargeting: false
+  flag_lip_retargeting: false
+  flag_crop_driving_video: false
+  flag_do_crop: true
+  flag_do_rot: true
+  driving_multiplier: 1.0
+  animation_region: all
+  driving_smooth_observation_variance: 1.0e-7
+  lip_normalize_threshold: 0.1
+  cfg_mode: incremental
+  cfg_scale: 1.2
+  source_max_dim: 1280
+  source_division: 2
+  crop:
+    src_dsize: 512
+    src_scale: 2.3
+    src_vx_ratio: 0.0
+    src_vy_ratio: -0.125
+    dri_scale: 2.2
+    dri_vx_ratio: 0.0
+    dri_vy_ratio: -0.1
+
+# 把 512x512 生成脸贴回摄像头帧的几何与融合参数
+composite:
+  crop_dsize: 512
+  scale_adjust: 1.0        # 生成脸大小微调（1.0 = 与源图裁剪几何一致）
+  offset_x: 0.0            # 原图像素单位
+  offset_y: 0.0
+  feather_strength: 1.0   # mask 羽化指数，>1 边缘更窄
+  color_match: 0.18        # 0 = 关闭；越大越贴近摄像头光照
+  gamma_match: true
+  dilate_mask: 0          # >0 时轻微扩张融合区域
+
+# 时序稳定：决定"低头抬头不闪"
+temporal:
+  enable: true
+  one_euro_min_cutoff: 1.2
+  one_euro_beta: 0.012
+  flow_blend: 0.20         # 光流 warp 上一帧的混合比例（仅作用于脸部 mask 内）
+  hold_on_lost: 12         # 检测丢失后的渐变回退帧数
+  max_jump_px: 45          # 单帧关键点位移超过此值判定为抖动，走降级
+  max_pose_deg: 65         # 估算头部偏转角上限，超过走降级
+
+telemetry:
+  print_every: 60
+  save_metrics: true

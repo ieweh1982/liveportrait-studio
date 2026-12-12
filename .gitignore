@@ -1,0 +1,27 @@
+# Python / 虚拟环境
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+*.egg-info/
+.DS_Store
+
+# vendor 开源工程与模型权重（由 00_install 一次性下载/离线拷贝，不属于本工程代码）
+vendor/
+*.onnx
+*.engine
+*.trt
+*.plan
+*.pth
+*.pt
+*.safetensors
+*.ckpt
+*.bin
+
+# 运行时产物与私有素材
+logs/*
+out/*
+assets/source/*
+!logs/.gitkeep
+!out/.gitkeep
+!assets/source/.gitkeep

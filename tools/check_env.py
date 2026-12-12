@@ -1,0 +1,82 @@
+# -*- coding: utf-8 -*-
+"""本地环境自检：不联网、不调用任何服务，只检查本机依赖与资产完整性。"""
+from __future__ import annotations
+
+import platform
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+from src.settings import abs_path, load_settings
+
+OK, BAD, WARN = "[ OK ]", "[缺失]", "[提示]"
+
+
+def check(label: str, cond: bool, hint: str = "", warn: bool = False):
+    tag = OK if cond else (WARN if warn else BAD)
+    print(f"{tag} {label}" + (f" -> {hint}" if hint and not cond else ""))
+
+
+def main() -> int:
+    cfg = load_settings()
+    vendor = abs_path(cfg, "paths", "vendor_root")
+    ckpt = vendor / "checkpoints"
+    src = abs_path(cfg, "paths", "source_image")
+    out = abs_path(cfg, "paths", "out_dir")
+    is_win = platform.system().lower() == "windows"
+
+    print("=== LivePortrait Studio 环境自检（全部本地） ===")
+    print(f"系统: {platform.system()} {platform.release()} / Python {sys.version.split()[0]}")
+    print(f"工程根: {ROOT}\n")
+
+    check("Python 3.10（vendor 依赖钉死版本）", sys.version_info[:2] == (3, 10),
+          "其它版本可能踩 numpy / gradio 兼容坑", warn=True)
+    for mod in ["cv2", "numpy", "yaml", "omegaconf", "torch", "onnx", "mediapipe", "pyvirtualcam"]:
+        try:
+            __import__(mod)
+            check(f"Python 包 {mod}", True)
+        except Exception:
+            need = mod == "mediapipe" or mod == "pyvirtualcam"
+            check(f"Python 包 {mod}", False, "可选，仅作兜底" if need else "pip install -r requirements-studio.txt", warn=need)
+    try:
+        import torch
+        check("CUDA 可用", torch.cuda.is_available(), "仅 Windows + NVIDIA 显卡需要；macOS 走 ONNX 验证", warn=not is_win)
+        if torch.cuda.is_available():
+            print(f"       GPU: {torch.cuda.get_device_name(0)}, 显存 {torch.cuda.get_device_properties(0).total_memory / 1024**3:.1f}GB")
+    except Exception:
+        pass
+
+    check(f"vendor 工程 {vendor}", vendor.exists(), "运行 00_install.bat / .sh")
+    check(f"checkpoints 目录", ckpt.exists() and any(ckpt.rglob("*.onnx")), "需下载本地模型权重")
+    n_onnx = len(list(ckpt.rglob("*.onnx")))
+    n_trt = len(list(ckpt.rglob("*.trt")))
+    print(f"       onnx={n_onnx}, trt={n_trt}")
+    check("TensorRT 引擎已转换（Windows 实时必需）", n_trt >= 6,
+          "运行 01_build_engines.bat" if is_win else "macOS 无需此项", warn=not is_win)
+    check(f"源图 {src}", src.exists(), "放入一张正面人像")
+    check(f"预烘焙模板 {out / 'source_template.pt'}", (out / "source_template.pt").exists(),
+          "运行 python tools/build_assets.py", warn=True)
+
+    try:
+        import cv2
+        for i in range(2):
+            c = cv2.VideoCapture(i, cv2.CAP_DSHOW if is_win else 0)
+            opened = c.isOpened()
+            if opened:
+                print(f"{OK} 摄像头 index={i}: {int(c.get(3))}x{int(c.get(4))}")
+            c.release()
+            if opened:
+                break
+        else:
+            print(f"{BAD} 未找到可用摄像头")
+    except Exception as e:
+        print(f"{BAD} 摄像头检测失败: {e}")
+
+    print("\n提示：OBS 需先启动一次「虚拟摄像头」，pyvirtualcam 才能找到设备；")
+    print("      若不可用会自动回退到窗口输出，用 OBS「窗口捕获」同样可推流。")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

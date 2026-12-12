@@ -1,0 +1,7 @@
+# Windows 批处理必须 CRLF，否则 cmd 解析异常；shell 脚本必须 LF
+*.bat text eol=crlf
+*.sh  text eol=lf
+*.py  text eol=lf
+*.md  text eol=lf
+*.yaml text eol=lf
+*.txt text eol=lf

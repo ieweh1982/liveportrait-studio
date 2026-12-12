@@ -1,0 +1,40 @@
+# 故障排查
+
+先跑 `99_verify.bat` / `bash 99_verify.sh`，它会列出缺失的依赖、权重、引擎与摄像头。
+
+## 安装期
+
+| 现象 | 原因 / 处理 |
+|---|---|
+| `git clone` 失败、HuggingFace 下载失败 | 网络限制。手动把 `FasterLivePortrait` 源码与 `checkpoints` 拷到 `vendor/FasterLivePortrait/` 下，不需要联网也能跑全部功能 |
+| `pip install` 报 numpy 冲突 | vendor 依赖钉死 numpy 1.26.4；不要升级到 numpy 2.x，安装脚本已用 `numpy<2` 约束 |
+| `01_build_engines.bat` 转换失败 | 只支持 TensorRT **8.x**；确认 `TENSORRT_HOME`、CUDA 12.2、cuDNN 8.9.7，以及 grid_sample3d 插件 .so/.dll 路径 |
+| `.trt` 数量 < 6 | 转换未完成。检查 `scripts/all_onnx2trt.bat` 输出，逐个转换 |
+| 路径含中文/空格 | 整合包会在加载模型时失败，工程放在 `E:\LivePortraitStudio` 这类纯 ASCII 路径 |
+
+## 启动期
+
+| 现象 | 处理 |
+|---|---|
+| `源图未检测到人脸` | 换正面、无遮挡、光线均匀的图；看 `out/source_qc.txt` |
+| `找不到推理配置` | 先跑 `00_install` |
+| `虚拟摄像头不可用` | 在 OBS 里点一次「启动虚拟摄像头」再关闭；或改用 `--mode window` + OBS 窗口捕获 |
+| `打不开摄像头` | 试 `--camera 1`；Windows 上检查摄像头隐私权限、是否被其它软件独占 |
+| macOS 上很慢 | 正常，Mac 无 NVIDIA GPU，ONNX CPU 只用于验证链路；实时直播在 Windows 跑 |
+
+## 画质 / 稳定性
+
+| 现象 | 处理 |
+|---|---|
+| 边缘有一圈"面具感" | `composite.color_match` 提到 0.25；`feather_strength` 降到 0.8；检查 `dilate_mask` |
+| 脸和脖子色差 | 开 `gamma_match`，提高 `color_match`；改善真人侧补光 |
+| 低头抬头时闪 | 提高 `temporal.flow_blend`（0.25）、降低 `one_euro_beta`（0.008）；确认源图第一帧是中性表情 |
+| 动作延迟/发糊 | 反向调上面的参数；`temporal.flow_blend=0` 可省 3–5ms |
+| 侧脸/手挡脸穿帮 | 降低 `max_pose_deg`，让降级策略接管；不要强行提高阈值 |
+| 生成脸偏大/偏小 | `composite.scale_adjust`，见 TUNING.md |
+| 帧率低于 15 | 确认 `backend=trt`；摄像头降 720p；关掉其它 GPU 程序；检查 `logs/metrics_*.jsonl` 看瓶颈在 latency 还是 vram |
+| 显存接近 8GB | 关掉 OBS 预览、浏览器硬件加速；`output` 分辨率与 `capture` 保持一致避免额外 resize |
+
+## 日志
+
+`logs/metrics_*.jsonl` 每 30 帧记录一条：`latency_ms`、`fps`、`vram_mb`、`degraded`。用这些数值判断是算力不足还是检测不稳，比肉眼看画面准。
