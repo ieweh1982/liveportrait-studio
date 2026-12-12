@@ -31,6 +31,46 @@ def abs_path(cfg: dict, *keys: str) -> Path:
     return p if p.is_absolute() else (ROOT / p).resolve()
 
 
+class ConfigWatcher:
+    """按 mtime 热重载 yaml，只把可调参数交给各模块更新。
+
+    不重新初始化 pipeline / 摄像头 / 虚拟摄像头，避免直播中断。
+    """
+
+    def __init__(self, path: str | None, cfg: dict):
+        p = Path(path) if path else ROOT / "config" / "studio.yaml"
+        self.path = p if p.is_absolute() else (ROOT / p)
+        h = cfg.get("hot_reload", {}) or {}
+        self.enable = bool(h.get("enable", True))
+        self.check_every = max(int(h.get("check_every", 30)), 1)
+        self._n = 0
+        self._stamp = self._mtime()
+
+    def _mtime(self):
+        try:
+            st = self.path.stat()
+            return (st.st_mtime_ns, st.st_size)
+        except OSError:
+            return None
+
+    def poll(self) -> dict | None:
+        """到检查周期时若文件变化，返回新配置；否则返回 None。"""
+        if not self.enable:
+            return None
+        self._n += 1
+        if self._n % self.check_every:
+            return None
+        cur = self._mtime()
+        if cur is None or cur == self._stamp:
+            return None
+        self._stamp = cur
+        try:
+            return load_settings(str(self.path))
+        except Exception as e:
+            print(f"[studio][WARN] 配置热重载失败，沿用旧参数: {e}", flush=True)
+            return None
+
+
 def resolve_backend(cfg: dict, vendor: Path) -> str:
     """auto -> Windows 优先 trt，macOS/Linux 优先 onnx。"""
     b = str(cfg.get("backend", "auto")).lower()

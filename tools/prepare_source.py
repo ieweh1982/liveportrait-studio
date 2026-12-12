@@ -1,9 +1,20 @@
 # -*- coding: utf-8 -*-
 r"""源图预处理：把任意人像整理成 1024 左右、正面、亮度合适的 portrait.png。
 
-离线一次执行，不参与实时链路。仅用 OpenCV，无云调用。
+离线一次执行，不参与实时链路，绝不联网下载模型。
 用法：
     python tools/prepare_source.py --input D:\img\my_avatar.png
+    python tools/prepare_source.py --input ... --enhance gfpgan --enhance-model E:\weights\GFPGANv1.4.pth
+
+--enhance 选项：
+    auto       （默认）本地装了 GFPGAN 且给了权重就用，否则退回无模型 USM 细节增强
+    gfpgan     强制用本地 GFPGAN 权重做人脸细节修复（缺失依赖/权重会明确报错）
+    cv         只用 OpenCV 非锐化掩模，无任何额外依赖
+    none       关闭增强
+
+注意：GFPGAN/CodeFormer 权重必须手动放到本地并通过 --enhance-model 指定，
+本工具不会触发任何自动下载，符合"全本地"约束。CodeFormer 若要用，先把它的
+推理封装成 codeformer 包可导入的模块，或改用 gfpgan 路径。
 """
 from __future__ import annotations
 
@@ -19,11 +30,44 @@ sys.path.insert(0, str(ROOT))
 from lps.settings import abs_path, load_settings
 
 
+def usm_detail(img: np.ndarray, sigma: float = 1.2, amount: float = 0.35) -> np.ndarray:
+    """无模型细节增强：非锐化掩模，只提亮高频，不改身份与五官几何。"""
+    blur = cv2.GaussianBlur(img, (0, 0), sigma)
+    return cv2.addWeighted(img, 1.0 + amount, blur, -amount, 0)
+
+
+def gfpgan_enhance(img: np.ndarray, model: str | None) -> tuple[np.ndarray, str]:
+    """用本地 GFPGAN 权重做人脸修复；任何缺失都明确报错，绝不联网下载。"""
+    try:
+        from gfpgan import GFPGANer
+    except ImportError:
+        raise RuntimeError("未安装 gfpgan；可执行 pip install gfpgan，或改用 --enhance cv")
+    if not model or not Path(model).is_file():
+        raise RuntimeError("GFPGAN 需要本地权重：--enhance-model E:\\weights\\GFPGANv1.4.pth（禁止自动下载）")
+    try:
+        import torch
+        dev = "cuda" if torch.cuda.is_available() else "cpu"
+    except Exception:
+        dev = "cpu"
+    restorer = GFPGANer(
+        model_path=model, version="1.4", arch="clean", channel_multiplier=2,
+        bg_upsampler=None, device=dev,
+    )
+    _crop, _restored, out = restorer.enhance(
+        img, has_aligned=False, only_center_face=False, paste_back=True, weight=0.5,
+    )
+    if out is None:
+        raise RuntimeError("GFPGAN 未返回结果（可能未检测到人脸）")
+    return cv2.resize(out, (img.shape[1], img.shape[0]), interpolation=cv2.INTER_AREA), "gfpgan"
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--input", required=True, help="原始人像图")
     ap.add_argument("--output", default=None)
     ap.add_argument("--size", type=int, default=1024)
+    ap.add_argument("--enhance", choices=["auto", "gfpgan", "cv", "none"], default="auto")
+    ap.add_argument("--enhance-model", default=None, help="GFPGAN 本地权重绝对路径")
     args = ap.parse_args()
 
     src = Path(args.input).expanduser().resolve()
@@ -72,10 +116,31 @@ def main() -> int:
     l, a, b = cv2.split(lab)
     l = cv2.createCLAHE(clipLimit=1.5, tileGridSize=(8, 8)).apply(l)
     img = cv2.cvtColor(cv2.merge([l, a, b]), cv2.COLOR_LAB2BGR)
+
+    # 细节增强（离线一次，不占实时链路显存）
+    used = "none"
+    try:
+        if args.enhance == "gfpgan":
+            img, used = gfpgan_enhance(img, args.enhance_model)
+        elif args.enhance == "cv":
+            img, used = usm_detail(img), "cv-usm"
+        elif args.enhance == "auto":
+            if args.enhance_model and Path(args.enhance_model).is_file():
+                img, used = gfpgan_enhance(img, args.enhance_model)
+            else:
+                img, used = usm_detail(img), "cv-usm"
+                print("[prep] 未提供本地 GFPGAN 权重，使用无模型 USM 细节增强")
+    except Exception as e:
+        if args.enhance == "gfpgan":
+            print(f"[prep] 增强失败: {e}")
+            return 4
+        print(f"[prep] GFPGAN 不可用({e})，退回 USM")
+        img, used = usm_detail(img), "cv-usm"
+
     cv2.imwrite(str(dst), img, [cv2.IMWRITE_PNG_COMPRESSION, 3])
 
     gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
-    print(f"[prep] 已输出 {dst} ({args.size}x{args.size})")
+    print(f"[prep] 已输出 {dst} ({args.size}x{args.size})  增强={used}")
     print(f"[prep] 清晰度={cv2.Laplacian(gray, cv2.CV_64F).var():.1f} 平均亮度={gray.mean():.1f}")
     print("[prep] 下一步: 03_build_assets.bat / .sh")
     return 0

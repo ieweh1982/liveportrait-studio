@@ -24,12 +24,15 @@ LivePortraitStudio/
 ├── 03_build_assets.bat / .sh   离线烘焙源图资产（减少运行时运算）
 ├── 04_prepare_source.bat / .sh 源图整理成 1024 标准人像
 ├── 99_verify.bat / .sh         环境自检
-├── config/studio.yaml         全部可调参数
+├── config/studio.yaml         全部可调参数（支持热重载）
 ├── live_studio.py              主程序
-├── tests/                      回归测试（标准库即可跑，装了 numpy/cv2 会多跑 5 项）
+├── tests/                      回归测试（无需 GPU/网络，装 numpy/cv2 后跑更多项）
+├── .github/workflows/tests.yml CI：push / PR 自动跑 unittest
+├── THIRD_PARTY_NOTICES.md      第三方组件与许可说明
 ├── lps/                        本工程自身的包（不能叫 src，会与 vendor 的 src 包冲突）
 │   ├── portrait_adapter.py    FasterLivePortrait 官方 API 适配 + 预烘焙模板加载
-│   ├── compositor.py          把生成脸贴回【摄像头真实画面】
+│   ├── compositor.py           把生成脸贴回【摄像头真实画面】
+│   ├── occlusion.py           遮挡感知融合 / 软边 matting / 局部重光照（纯 CPU）
 │   ├── temporal.py             One-Euro 滤波 / 光流稳定 / 降级回退
 │   ├── virtual_camera.py       虚拟摄像头输出（失败回退窗口捕获）
 │   └── telemetry.py            帧率/延迟/显存本地统计
@@ -51,18 +54,20 @@ LivePortraitStudio/
 ### (1) 不用官方 paste_back
 FasterLivePortrait 的 `paste_back` 是把生成脸贴回**源照片**（`I_p_pstbk = torch.from_numpy(img_src)`），那样你会得到"AI 照片在动"，而不是"直播间里的人换了一张脸"。
 
-本工程把 `flag_pasteback` 关掉，只取 `out_crop`（512×512 生成脸），然后**对摄像头帧重新检测 106 点关键点、重新计算 `M_c2o`、重新生成融合 mask**，用 vendor 自带的 `crop_image / prepare_paste_back / paste_back` 贴回真人画面。这样头发、手、肩膀、沙发背景全部是真实直播画面。
+本工程把 `flag_pasteback` 关掉，只取 `out_crop`（512×512 生成脸），然后**复用官方 `landmark.predict` 每帧输出的 106 点、重新计算 `M_c2o`、重新生成融合 mask**，用 vendor 自带的 `crop_image / prepare_paste_back / paste_back` 贴回真人画面。这样头发、手、肩膀、沙发背景全部是真实直播画面，且驱动几何与贴回几何严格一致（每帧只检测一次人脸）。
 
 ### (2) 源图资源全部离线预烘焙
 `prepare_source()` 里的人脸检测、外观特征提取 `f_s`、源关键点 `x_s`、唇形模板只和源图有关，每帧重算纯属浪费。`03_build_assets` 把它们存成 `out/source_template.pt`，运行时直接加载，每帧省掉一次人脸检测 + 一次外观编码器推理。
 
-### (3) 稳定性不靠堆模型，靠时序层
-- 106/478 关键点做 One-Euro 滤波（低延迟、静止不漂移）
+### (3) 稳定性不靠堆模型，靠时序层 + 融合层
+- 106 点做 One-Euro 滤波（低延迟、静止不漂移）
 - 光流把上一帧 warp 到当前帧，只在脸部 mask 内做 20% 混合，压掉逐帧闪烁
 - 检测丢失 / 关键点跳变 / 偏转角超限 → **冻结上一帧合成脸**（不露真人），持续丢失才缓慢回退并告警
 - 姿态降级读官方 `dri_motion_info` 的 pitch/yaw/roll，低头抬头也纳入判定
 - 只做一次人脸检测：复用官方 `landmark.predict` 的 106 点，驱动几何与贴回几何完全一致
-- LAB 色彩 + gamma 匹配生成脸与现场光照，消除"脸和脖子色差"
+- LAB 色彩 + gamma 匹配 + 可选局部低频重光照，消除"脸和脖子色差"
+- 可选软边 matting 与遮挡感知融合（纯 CPU/OpenCV，**零显存增量**）：识别跨过脸部边界的手/眼镜/头发并压低该处融合权重，眼睛眉毛嘴巴的中心区被显式保护，不会被误判挖空
+- `flag_eye_retargeting` / `flag_lip_retargeting` 默认开，眨眼与唇形同步
 
 ---
 
@@ -141,23 +146,40 @@ bash 02_start_live.sh
 .venv/bin/python -m unittest discover -s tests -v      # Windows 用 .venv\Scripts\python.exe
 ```
 
-结构测试覆盖：包命名冲突、`from src.` 引用白名单、全部 Python 编译、`.bat` CRLF / `.sh` LF、关键文件与配置项存在性。装了 numpy + opencv 后还会跑时序滤波、姿态解析、降级冻结、关键点形状校验等 5 项数学测试。
+结构测试覆盖：包命名冲突、`from src.` 引用白名单、全部 Python 编译、`.bat` CRLF / `.sh` LF、关键文件与配置项存在性。装了 numpy + opencv + pyyaml 后还会跑时序滤波、姿态解析、降级冻结、遮挡/软边/重光照、热重载等数学测试。CI 在每次 push / PR 上自动执行同一套。
 
 ---
 
 ## 6. 调参入口
 
-全部在 `config/studio.yaml`：
+全部在 `config/studio.yaml`。**`composite.*` 与 `temporal.*` 支持热重载**：直播中直接编辑保存，最多 `hot_reload.check_every` 帧后生效，无需重启；`backend` / `paths` / `portrait.*` 仍需重启。
 
 | 想解决什么 | 改哪里 |
 |---|---|
 | 脸大小不对 | `composite.scale_adjust` |
 | 脸位置偏移 | `composite.offset_x / offset_y` |
-| 边缘接缝明显 | `composite.feather_strength`、`dilate_mask` |
-| 脸色和脖子不一致 | `composite.color_match`（0.1–0.35） |
+| 边缘接缝明显 | `composite.feather_strength`、`dilate_mask`、`soft_edge_width`(6–14) |
+| 脸色和脖子不一致 | `composite.color_match`（0.1–0.35）、`relight`（0.2） |
+| 手/眼镜挡脸时糊在遮挡物上 | `composite.occlusion.strength` ↑、`band_ratio` ↑；误判则 ↓ |
+| 眨眼/唇形不同步 | `portrait.flag_eye_retargeting` / `flag_lip_retargeting`（需重启） |
 | 低头时抖 | `temporal.one_euro_beta` ↑、`flow_blend` ↑ |
 | 动作跟不上、发糊 | `one_euro_beta` ↓、`flow_blend` ↓ |
 | 帧率不够 | `capture` 降 720p；`backend` 保持 `trt`；不要开 INT8 |
 | 侧脸穿帮 | `temporal.max_pose_deg` 调小，走降级 |
 
 详见 `docs/TUNING.md` 与 `docs/TROUBLESHOOTING.md`。
+
+---
+
+## 7. 音频链路与 OBS 同步
+
+**本引擎只处理视频，不碰音频。** OBS 里把麦克风作为独立的「音频输入采集」添加即可，
+声音不经过任何 AI 环节，因此不存在变声、音画重采样或额外延迟。
+
+- 口型由摄像头帧实时驱动，与麦克风采集的是同一个人、同一时刻的动作，天然同步；
+  若出现音画不同步，在 OBS 的「音频高级设置 → 音频同步偏移」里调，而不是改本引擎。
+- OBS 中添加「视频采集设备 → OBS Virtual Camera」后，把它的分辨率设为
+  `output.width/height`、帧率设为 `output.fps`，避免采集端再缩放引入延迟。
+- 使用 `--mode window` 时改为「窗口捕获」，音频配置不变。
+- 若用了 OBS 的降噪/压缩滤镜，滤镜延迟通常 < 20ms，可忽略；端到端视频延迟以
+  `logs/metrics_*.jsonl` 的 `latency_ms` 为准（不含虚拟摄像头输出节流）。

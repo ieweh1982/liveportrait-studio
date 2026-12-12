@@ -67,6 +67,30 @@ def main() -> int:
     check("官方融合 mask 模板", mask_cfg.exists() or mask_vendor.exists(),
           f"缺失将回退椭圆 mask，边缘精度下降；请放到 {mask_cfg} 或 {mask_vendor}")
 
+    # 配置自洽性：这些值不合法不会在启动时报错，只会静默影响画质
+    comp = cfg.get("composite", {}) or {}
+    occ = comp.get("occlusion", {}) or {}
+    hot = cfg.get("hot_reload", {}) or {}
+    print("\n-- 配置自洽性 --")
+    check("soft_edge_width 在 0~40", 0 <= float(comp.get("soft_edge_width", 0)) <= 40,
+          "过大将把整张脸变成半透明")
+    check("relight 在 0~0.6", 0 <= float(comp.get("relight", 0)) <= 0.6,
+          "过大将改变人物肤色")
+    check("color_match 在 0~1", 0 <= float(comp.get("color_match", 0.18)) <= 1)
+    check("occlusion.strength 在 0~1", 0 <= float(occ.get("strength", 0.85)) <= 1)
+    check("occlusion.band_ratio 在 0.05~0.6",
+          0.05 <= float(occ.get("band_ratio", 0.22)) <= 0.6,
+          "过小检测不到遮挡，过大会把眼嘴误判")
+    check("hot_reload.check_every >= 1", int(hot.get("check_every", 30)) >= 1)
+    p = cfg.get("portrait", {}) or {}
+    check("retargeting 开关与建议一致", bool(p.get("flag_eye_retargeting")) and
+          bool(p.get("flag_lip_retargeting")),
+          "关闭会弱化眨眼/唇形同步；源图异常时可关", warn=True)
+    check("flag_pasteback 必须为 false", not bool(p.get("flag_pasteback", False)),
+          "true 会把生成脸贴回源照片而不是摄像头画面")
+    print(f"       flag_crop_driving_video={p.get('flag_crop_driving_video')} "
+          f"(需按 docs/TUNING.md 做 A/B 实测校准)")
+
     try:
         import cv2
         for i in range(2):

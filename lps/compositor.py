@@ -4,6 +4,9 @@
 官方 paste_back 是贴回源照片；这里重新计算摄像头帧的人脸裁剪几何 M_c2o，
 把生成脸贴到真人画面上，因此真人的头发、手、肩膀、背景全部保留。
 复用 vendor 自带的 crop_image / prepare_paste_back / paste_back，保证几何一致。
+
+融合阶段依次做：软边 matting -> 遮挡感知权重修正 -> LAB/gamma 色彩匹配
+-> 局部低频重光照 -> paste_back。全部是 CPU 侧 OpenCV 运算，零显存增量。
 """
 from __future__ import annotations
 
@@ -12,6 +15,8 @@ from pathlib import Path
 
 import cv2
 import numpy as np
+
+from lps.occlusion import OcclusionGuard, local_relight, soft_matte
 
 
 class LiveCompositor:
@@ -25,6 +30,9 @@ class LiveCompositor:
         self.color_match = float(c.get("color_match", 0.18))
         self.gamma_match = bool(c.get("gamma_match", True))
         self.dilate = int(c.get("dilate_mask", 0))
+        self.soft_edge = float(c.get("soft_edge_width", 0.0))
+        self.relight = float(c.get("relight", 0.0))
+        self.occlusion = OcclusionGuard(cfg)
         self.src_scale = float(cfg["portrait"]["crop"]["src_scale"])
         self.vx = float(cfg["portrait"]["crop"]["src_vx_ratio"])
         self.vy = float(cfg["portrait"]["crop"]["src_vy_ratio"])
@@ -43,6 +51,20 @@ class LiveCompositor:
             self.mask_crop = self._make_mask(self.dsize)
         elif self.mask_crop.shape[:2] != (self.dsize, self.dsize):
             self.mask_crop = cv2.resize(self.mask_crop, (self.dsize, self.dsize))
+
+    def update_from_cfg(self, cfg: dict) -> None:
+        """运行时热重载可调参数；几何/后端相关参数仍需重启。"""
+        c = cfg.get("composite", {})
+        self.scale_adjust = float(c.get("scale_adjust", self.scale_adjust))
+        self.offset_x = float(c.get("offset_x", self.offset_x))
+        self.offset_y = float(c.get("offset_y", self.offset_y))
+        self.feather = float(c.get("feather_strength", self.feather))
+        self.color_match = float(c.get("color_match", self.color_match))
+        self.gamma_match = bool(c.get("gamma_match", self.gamma_match))
+        self.dilate = int(c.get("dilate_mask", self.dilate))
+        self.soft_edge = float(c.get("soft_edge_width", self.soft_edge))
+        self.relight = float(c.get("relight", self.relight))
+        self.occlusion.update_from_cfg(cfg)
 
     @staticmethod
     def _make_mask(dsize: int) -> np.ndarray:
@@ -69,7 +91,7 @@ class LiveCompositor:
         return pts
 
     def geometry(self, img_rgb: np.ndarray, pts: np.ndarray):
-        """返回 (M_c2o_eff, 对齐后的真实人脸 512 裁剪, 融合 mask)。"""
+        """返回 (M_c2o_eff, 对齐后的真实人脸 512 裁剪, 融合 mask, 106 点)。"""
         ret = self.crop_image(
             img_rgb, pts, dsize=self.dsize, scale=self.src_scale,
             vx_ratio=self.vx, vy_ratio=self.vy,
@@ -90,10 +112,10 @@ class LiveCompositor:
             a = mask[..., 0]
             a = cv2.dilate(a, np.ones((3, 3), np.uint8), iterations=self.dilate)
             mask = cv2.GaussianBlur(a, (0, 0), 1.2)[..., None].repeat(3, axis=2)
-        return M_eff, np.asarray(ret["img_crop"], dtype=np.uint8), mask
+        return M_eff, np.asarray(ret["img_crop"], dtype=np.uint8), mask, pts
 
     def _color_transfer(self, gen_rgb: np.ndarray, ref_rgb: np.ndarray) -> np.ndarray:
-        """Reinhard LAB 色彩迁移，只作用于生成脸，不碰背景。"""
+        """Reinhard LAB 色彩迁移 + gamma，只作用于生成脸，不碰背景。"""
         if self.color_match <= 0:
             return gen_rgb
         core = (self.mask_crop[..., 0] > 200).astype(np.float32)
@@ -120,8 +142,11 @@ class LiveCompositor:
 
     def paste(self, out_crop_rgb: np.ndarray, frame_bgr: np.ndarray, geo):
         """返回 (合成后的 BGR 帧, 脸部 mask)。"""
-        M_eff, ref_crop, mask = geo
+        M_eff, ref_crop, mask, pts = geo
         gen = self._color_transfer(out_crop_rgb, ref_crop)
+        gen = local_relight(gen, ref_crop, self.relight)
+        mask = soft_matte(mask, self.soft_edge)
+        mask = self.occlusion.adjust(frame_bgr, pts, mask)
         rgb = cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2RGB)
         merged = self.paste_back(gen, M_eff, rgb, mask)
         return cv2.cvtColor(np.asarray(merged, np.uint8), cv2.COLOR_RGB2BGR), mask

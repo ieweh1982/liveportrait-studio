@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """时序稳定层：One-Euro 关键点滤波 + 光流 warp + 置信度降级。
 
-作用：低头抬头时不出纹理拉伸/闪烁；检测丢失或剧烈抖动时平滑回退到真人画面。
+作用：低头抬头时不出纹理拉伸/闪烁；检测丢失时冻结上一帧合成脸，不露真人。
 """
 from __future__ import annotations
 
@@ -63,6 +63,20 @@ class TemporalStabilizer:
         self.prev_gray: np.ndarray | None = None
         self.lost_frames = 0
 
+    def update_from_cfg(self, cfg: dict) -> None:
+        """热重载时序参数；滤波器形状固定为 106x2，不重建内部状态。"""
+        t = cfg.get("temporal", {}) or {}
+        self.enable = bool(t.get("enable", self.enable))
+        self.flow_blend = float(t.get("flow_blend", self.flow_blend))
+        self.hold = int(t.get("hold_on_lost", self.hold))
+        self.max_jump = float(t.get("max_jump_px", self.max_jump))
+        self.max_pose = float(t.get("max_pose_deg", self.max_pose))
+        self.min_cutoff = float(t.get("one_euro_min_cutoff", self.min_cutoff))
+        self.beta = float(t.get("one_euro_beta", self.beta))
+        if self.filter is not None:
+            self.filter.min_cutoff = self.min_cutoff
+            self.filter.beta = self.beta
+
     def smooth_landmarks(self, pts: np.ndarray, now: float) -> tuple[np.ndarray, bool]:
         """返回 (平滑后关键点, 是否判定为异常帧)。"""
         if not self.enable:
@@ -115,15 +129,19 @@ class TemporalStabilizer:
 
     def stabilize(self, frame_bgr: np.ndarray, mask: np.ndarray | None, degraded: bool):
         """光流 warp 上一帧输出，仅在脸部 mask 内做小比例混合，压制逐帧跳变。"""
-        if not self.enable or self.flow_blend <= 0 or self.prev_out is None:
-            self.prev_out = frame_bgr.copy()
+        if not self.enable:
             return frame_bgr
+        # 降级必须优先于所有早返回分支：即使 flow_blend=0 或还没有 prev_out，
+        # 也要冻结上一帧合成脸，且同样更新 prev_gray —— 否则恢复后的第一帧
+        # 光流会拿很旧的 prev_gray 与当前帧计算，产生巨大错误流场导致拖影。
         if degraded:
-            # 降级帧同样更新 prev_gray，否则恢复后的第一帧光流会拿很旧的
-            # prev_gray 与当前帧计算，产生巨大错误流场导致一帧拖影
             out = self._fallback(frame_bgr)
             self.prev_gray = cv2.cvtColor(out, cv2.COLOR_BGR2GRAY)
             return out
+        if self.flow_blend <= 0 or self.prev_out is None:
+            self.prev_gray = cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2GRAY)
+            self.prev_out = frame_bgr.copy()
+            return frame_bgr
         gray = cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2GRAY)
         if self.prev_gray is not None and self.prev_out.shape == frame_bgr.shape:
             flow = cv2.calcOpticalFlowFarneback(

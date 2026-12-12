@@ -1,8 +1,8 @@
 # -*- coding: utf-8 -*-
 """LivePortrait Studio - 全本地实时直播换脸主程序。
 
-链路：摄像头 -> 106/478 关键点 -> 时序滤波 -> LivePortrait 生成 512 脸
-     -> 重新计算摄像头帧几何 -> 贴回真人画面 -> 色彩/光流稳定 -> 虚拟摄像头 -> OBS
+链路：摄像头 -> 106 点关键点(仅一次检测) -> 时序滤波 -> LivePortrait 生成 512 脸
+     -> 重新计算摄像头帧几何 -> 遮挡感知融合/色彩/光流稳定 -> 虚拟摄像头 -> OBS
 运行时不访问网络、不调用任何云 API。
 """
 from __future__ import annotations
@@ -18,7 +18,7 @@ import numpy as np
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from lps.compositor import LiveCompositor
 from lps.portrait_adapter import PortraitAdapter
-from lps.settings import ROOT, IS_WINDOWS, abs_path, load_settings, resolve_backend
+from lps.settings import ROOT, IS_WINDOWS, ConfigWatcher, abs_path, load_settings, resolve_backend
 from lps.telemetry import Telemetry
 from lps.temporal import TemporalStabilizer
 from lps.virtual_camera import OutputSink
@@ -65,6 +65,7 @@ def main() -> int:
     stabilizer = TemporalStabilizer(cfg)
     telemetry = Telemetry(cfg, log_dir)
     sink = OutputSink(cfg)
+    watcher = ConfigWatcher(args.config, cfg)
 
     cap_c = cfg["capture"]
     idx = args.camera if args.camera is not None else int(cap_c.get("camera_index", 0))
@@ -89,6 +90,11 @@ def main() -> int:
             if not ok:
                 break
             t0 = time.time()
+            new_cfg = watcher.poll()
+            if new_cfg is not None:
+                compositor.update_from_cfg(new_cfg)
+                stabilizer.update_from_cfg(new_cfg)
+                print("[studio] 配置已热重载（composite/temporal 参数）", flush=True)
             if frames < args.warmup:
                 adapter.run(frame)  # 建立 src_lmk_pre / R_d_0 / vendor 平滑器初值
                 frames += 1

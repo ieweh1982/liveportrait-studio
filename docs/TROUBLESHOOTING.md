@@ -28,8 +28,12 @@
 
 | 现象 | 处理 |
 |---|---|
-| 边缘有一圈"面具感" | `composite.color_match` 提到 0.25；`feather_strength` 降到 0.8；检查 `dilate_mask` |
-| 脸和脖子色差 | 开 `gamma_match`，提高 `color_match`；改善真人侧补光 |
+| 边缘有一圈"面具感" | `composite.color_match` 提到 0.25；`feather_strength` 降到 0.8；`soft_edge_width` 设 8；检查 `dilate_mask` 与官方 `mask_template.png` 是否存在 |
+| 脸和脖子色差 | 开 `gamma_match`，提高 `color_match`；侧光环境加 `relight=0.2`；改善真人侧补光 |
+| 生成脸糊在手上/眼镜上 | `composite.occlusion.strength` 提到 1.0、`band_ratio` 提到 0.28 |
+| 脸边缘出现闪烁缺口 | 遮挡检测误判：`occlusion.strength` 调低、`min_area_ratio` 调大，或临时 `enable: false` 排除干扰 |
+| 改了 yaml 没生效 | `composite.*` / `temporal.*` 才会热重载，且最多等 `check_every` 帧；`portrait.*`、`backend`、`paths` 需重启 |
+| 眨眼/嘴型不自然 | 关 `portrait.flag_eye_retargeting` / `flag_lip_retargeting` 后重启对比；源图闭眼或夸张嘴型时会放大问题 |
 | 低头抬头时闪 | 提高 `temporal.flow_blend`（0.25）、降低 `one_euro_beta`（0.008）；确认源图第一帧是中性表情 |
 | 动作延迟/发糊 | 反向调上面的参数；`temporal.flow_blend=0` 可省 3–5ms |
 | 侧脸/手挡脸穿帮 | 降低 `max_pose_deg`，让降级策略接管；不要强行提高阈值 |

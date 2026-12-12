@@ -33,8 +33,10 @@ portrait:
   flag_relative_motion: true
   flag_pasteback: false        # 关键：官方 pasteback 贴回源照片，我们要贴回摄像头帧，故关闭
   flag_normalize_lip: true
-  flag_eye_retargeting: false
-  flag_lip_retargeting: false
+  flag_eye_retargeting: true    # 眨眼同步；源图闭眼/眼神异常时改 false
+  flag_lip_retargeting: true    # 唇形同步；说话时嘴型夸张可改 false
+  # 官方此分支把整帧 resize 到 256 喂给 motion_extractor，而非人脸裁剪；
+  # 与"重算摄像头人脸几何再贴回"的坐标系需实测校准，见 docs/TUNING.md
   flag_crop_driving_video: false
   flag_do_crop: true
   flag_do_rot: true
@@ -65,6 +67,17 @@ composite:
   color_match: 0.18        # 0 = 关闭；越大越贴近摄像头光照
   gamma_match: true
   dilate_mask: 0          # >0 时轻微扩张融合区域
+  soft_edge_width: 0.0     # >0 启用距离变换软边 matting（像素），建议 6~14
+  relight: 0.0            # 局部低频重光照强度 0~0.4，脸/脖子色差明显时开 0.2
+
+  # 遮挡感知融合：纯 CPU/OpenCV，零显存增量，检测跨过脸部边界的手/眼镜/头发
+  occlusion:
+    enable: true
+    strength: 0.85         # 遮挡处压低融合权重的力度，0=关闭效果
+    band_ratio: 0.22       # 外环检测带宽度（相对脸宽）；中心眼嘴区始终保护
+    skin_percentile: 0.12  # 自适应肤色范围分位数，越小越宽松
+    min_area_ratio: 0.004  # 小于此面积占比的噪点忽略
+    refresh_every: 90      # 每 N 帧重采样肤色模板，适应灯光变化
 
 # 时序稳定：决定"低头抬头不闪"
 temporal:
@@ -75,6 +88,12 @@ temporal:
   hold_on_lost: 12         # 检测丢失后冻结上一帧合成脸的帧数
   max_jump_px: 45          # 单帧关键点位移超过此值判定为抖动，走降级
   max_pose_deg: 65         # 估算头部偏转角上限，超过走降级
+
+# 运行时热改参数：直接编辑本文件并保存，无需重启直播
+# 可热重载：composite.* 与 temporal.* 的取值；backend/paths/portrait.crop 需重启
+hot_reload:
+  enable: true
+  check_every: 30          # 每 N 帧检查一次文件 mtime
 
 telemetry:
   print_every: 60

@@ -90,9 +90,11 @@ class TestFiles(unittest.TestCase):
             "live_studio.py", "config/studio.yaml", "requirements-studio.txt",
             "lps/compositor.py", "lps/portrait_adapter.py", "lps/temporal.py",
             "lps/telemetry.py", "lps/virtual_camera.py", "lps/settings.py",
+            "lps/occlusion.py",
             "tools/build_assets.py", "tools/prepare_source.py",
             "tools/check_env.py", "tools/benchmark.py",
             "docs/TUNING.md", "docs/TROUBLESHOOTING.md",
+            "THIRD_PARTY_NOTICES.md", ".github/workflows/tests.yml",
         ]
         missing = [r for r in required if not (ROOT / r).exists()]
         self.assertEqual(missing, [], f"缺少文件: {missing}")
@@ -101,6 +103,8 @@ class TestFiles(unittest.TestCase):
         text = (ROOT / "config" / "studio.yaml").read_text(encoding="utf-8")
         for key in ["backend:", "paths:", "source_image:", "mask_template:",
                     "portrait:", "composite:", "temporal:", "telemetry:",
+                    "hot_reload:", "occlusion:", "soft_edge_width:", "relight:",
+                    "flag_eye_retargeting:", "flag_lip_retargeting:",
                     "flag_pasteback:", "src_scale:"]:
             self.assertIn(key, text, f"studio.yaml 缺少 {key}")
 
