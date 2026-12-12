@@ -44,16 +44,6 @@ class LiveCompositor:
         elif self.mask_crop.shape[:2] != (self.dsize, self.dsize):
             self.mask_crop = cv2.resize(self.mask_crop, (self.dsize, self.dsize))
 
-        self._mesh = None
-        try:
-            import mediapipe as mp
-            self._mesh = mp.solutions.face_mesh.FaceMesh(
-                static_image_mode=False, max_num_faces=1, refine_landmarks=True,
-                min_detection_confidence=0.5, min_tracking_confidence=0.5,
-            )
-        except Exception:
-            pass
-
     @staticmethod
     def _make_mask(dsize: int) -> np.ndarray:
         """没有官方 mask_template.png 时的椭圆羽化兜底。"""
@@ -62,29 +52,21 @@ class LiveCompositor:
                     (int(dsize * 0.40), int(dsize * 0.46)), 0, 0, 360, (255, 255, 255), -1)
         return cv2.GaussianBlur(m, (0, 0), dsize * 0.035)
 
-    def detect(self, frame_bgr: np.ndarray, pipe) -> np.ndarray | None:
-        """优先用 vendor 的 106 点检测器，失败时回退 MediaPipe 478 点。"""
-        try:
-            faces = pipe.pipe.model_dict["face_analysis"].predict(frame_bgr)
-            if faces:
-                pts = np.asarray(faces[0], dtype=np.float32)
-                if pts.ndim == 2 and pts.shape[1] == 2 and pts.shape[0] >= 5:
-                    return pts
-        except Exception:
-            pass
-        if self._mesh is not None:
-            try:
-                rgb = cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2RGB)
-                res = self._mesh.process(rgb)
-                if res.multi_face_landmarks:
-                    h, w = frame_bgr.shape[:2]
-                    return np.asarray(
-                        [[p.x * w, p.y * h] for p in res.multi_face_landmarks[0].landmark],
-                        dtype=np.float32,
-                    )
-            except Exception:
-                pass
-        return None
+    @staticmethod
+    def landmarks(adapter) -> np.ndarray | None:
+        """复用官方 pipeline 的 src_lmk_pre（landmark.predict 输出的 106x2）。
+
+        绝不能在这里用 face_analysis.predict 的结果或 MediaPipe 478 点代替：
+        crop_image 内部的 parse_bbox_from_landmark 按 106 点索引计算 bbox，
+        点集不对会得到错误裁剪几何，贴回位置整个错位。
+        """
+        pts = adapter.last_lmk
+        if pts is None:
+            return None
+        pts = np.asarray(pts, dtype=np.float32)
+        if pts.ndim != 2 or pts.shape[1] != 2 or pts.shape[0] != 106:
+            return None
+        return pts
 
     def geometry(self, img_rgb: np.ndarray, pts: np.ndarray):
         """返回 (M_c2o_eff, 对齐后的真实人脸 512 裁剪, 融合 mask)。"""

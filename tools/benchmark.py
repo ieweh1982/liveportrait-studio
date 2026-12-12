@@ -29,5 +29,5 @@ if args.source:
     sys.argv += ["--source", args.source]
 if args.backend:
     sys.argv += ["--backend", args.backend]
-print(f"[benchmark] 本地压测 {args.frames} 帧，窗口输出，按 q 可提前结束。", flush=True)
+print(f"[benchmark] 本地压测 {args.frames} 帧，窗口输出，在预览窗按 q 可提前结束。", flush=True)
 raise SystemExit(live_studio.main())

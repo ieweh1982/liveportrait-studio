@@ -85,9 +85,31 @@ class TemporalStabilizer:
                 re = pts[[87, 89, 94, 93]].mean(0)
                 lip = (pts[52] + pts[61]) / 2
             else:
-                le, re, lip = pts[0], pts[1], pts[2]
+                # 点集不是 106 点时不做无意义的三点粗估；姿态以 pose_from_motion 为准
+                return 0.0
             eye_d = max(np.linalg.norm(re - le), 1e-3)
             return float(abs(np.degrees(np.arctan2(abs(re[0] - lip[0]), eye_d))))
+        except Exception:
+            return 0.0
+
+    def pose_from_motion(self, motion) -> float:
+        """用官方 dri_motion_info[0] 的 pitch/yaw/roll（度）取最大偏转角。
+
+        这是比关键点粗估精确得多的数据，且覆盖低头抬头（pitch）——
+        之前只用 5 个点估 yaw，pitch 完全没进降级判定。
+        """
+        if not motion:
+            return 0.0
+        try:
+            d = motion[0] if isinstance(motion, (list, tuple)) else motion
+            if not hasattr(d, "get"):
+                return 0.0
+            vals = []
+            for k in ("pitch", "yaw", "roll"):
+                v = d.get(k)
+                if v is not None:
+                    vals.append(float(np.abs(np.asarray(v, dtype=np.float64)).max()))
+            return max(vals) if vals else 0.0
         except Exception:
             return 0.0
 
@@ -97,7 +119,11 @@ class TemporalStabilizer:
             self.prev_out = frame_bgr.copy()
             return frame_bgr
         if degraded:
-            return self._fallback(frame_bgr)
+            # 降级帧同样更新 prev_gray，否则恢复后的第一帧光流会拿很旧的
+            # prev_gray 与当前帧计算，产生巨大错误流场导致一帧拖影
+            out = self._fallback(frame_bgr)
+            self.prev_gray = cv2.cvtColor(out, cv2.COLOR_BGR2GRAY)
+            return out
         gray = cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2GRAY)
         if self.prev_gray is not None and self.prev_out.shape == frame_bgr.shape:
             flow = cv2.calcOpticalFlowFarneback(
@@ -119,10 +145,18 @@ class TemporalStabilizer:
         return frame_bgr
 
     def _fallback(self, raw_bgr: np.ndarray) -> np.ndarray:
-        """检测失败时渐变回退到真实摄像头画面，避免硬跳变。"""
+        """跟踪丢失时先【冻结上一帧合成脸】，不要立刻露真人。
+
+        换脸直播里短暂切回真人脸才是最大的穿帮。只有持续超过 hold 帧才
+        缓慢渐变回真人画面（避免画面永久静止），并给出明确告警。
+        """
         self.lost_frames += 1
         if self.prev_out is not None and self.lost_frames <= self.hold:
-            k = 1.0 - self.lost_frames / (self.hold + 1)
+            out = self.prev_out.copy()
+        elif self.prev_out is not None and self.lost_frames <= self.hold * 3:
+            if self.lost_frames == self.hold + 1:
+                print(f"[studio][WARN] 跟踪丢失已超过 {self.hold} 帧，开始缓慢回退真人画面", flush=True)
+            k = 1.0 - (self.lost_frames - self.hold) / (self.hold * 2 + 1)
             out = cv2.addWeighted(raw_bgr, 1 - k, self.prev_out, k, 0)
         else:
             out = raw_bgr

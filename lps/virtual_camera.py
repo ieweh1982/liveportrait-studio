@@ -25,8 +25,12 @@ class OutputSink:
                 print(f"[studio] 虚拟摄像头不可用({e})，回退为窗口输出。", flush=True)
                 print("[studio] 请在 OBS 中启动一次虚拟摄像头，或用「窗口捕获」捕获下面这个窗口。", flush=True)
                 self.mode = "window"
-        if self.mode == "window" or self.preview:
+        self.has_window = self.mode == "window" or self.preview
+        if self.has_window:
             cv2.namedWindow(self.window_name, cv2.WINDOW_NORMAL)
+            print("[studio] 预览窗可用：按 q 或 ESC 退出；也可 Ctrl+C。", flush=True)
+        else:
+            print("[studio] 虚拟摄像头模式无预览窗，按 Ctrl+C 退出。", flush=True)
 
     def send(self, frame_bgr: np.ndarray) -> None:
         if frame_bgr.shape[1] != self.w or frame_bgr.shape[0] != self.h:
@@ -34,12 +38,13 @@ class OutputSink:
         if self.cam is not None:
             self.cam.send(np.ascontiguousarray(frame_bgr))
             self.cam.sleep_until_next_frame()
-        if self.mode == "window" or self.preview:
+        if self.has_window:
             cv2.imshow(self.window_name, frame_bgr)
-            cv2.waitKey(1)
 
-    @staticmethod
-    def quit_requested() -> bool:
+    def quit_requested(self) -> bool:
+        # 没有 highgui 窗口时 waitKey 无意义，避免"按 q 退出"变成空承诺
+        if not self.has_window:
+            return False
         try:
             k = cv2.waitKey(1) & 0xFF
             return k == ord("q") or k == 27

@@ -8,7 +8,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
-from src.settings import abs_path, load_settings
+from lps.settings import abs_path, load_settings
 
 OK, BAD, WARN = "[ OK ]", "[缺失]", "[提示]"
 
@@ -32,13 +32,15 @@ def main() -> int:
 
     check("Python 3.10（vendor 依赖钉死版本）", sys.version_info[:2] == (3, 10),
           "其它版本可能踩 numpy / gradio 兼容坑", warn=True)
-    for mod in ["cv2", "numpy", "yaml", "omegaconf", "torch", "onnx", "mediapipe", "pyvirtualcam"]:
+    for mod in ["cv2", "numpy", "yaml", "omegaconf", "torch", "onnx", "pyvirtualcam"]:
         try:
             __import__(mod)
             check(f"Python 包 {mod}", True)
         except Exception:
-            need = mod == "mediapipe" or mod == "pyvirtualcam"
-            check(f"Python 包 {mod}", False, "可选，仅作兜底" if need else "pip install -r requirements-studio.txt", warn=need)
+            need = mod == "pyvirtualcam"
+            check(f"Python 包 {mod}", False,
+                  "可选，缺失时回退窗口输出" if need else "pip install -r requirements-studio.txt",
+                  warn=need)
     try:
         import torch
         check("CUDA 可用", torch.cuda.is_available(), "仅 Windows + NVIDIA 显卡需要；macOS 走 ONNX 验证", warn=not is_win)
@@ -57,6 +59,13 @@ def main() -> int:
     check(f"源图 {src}", src.exists(), "放入一张正面人像")
     check(f"预烘焙模板 {out / 'source_template.pt'}", (out / "source_template.pt").exists(),
           "运行 python tools/build_assets.py", warn=True)
+
+    # 官方 mask_template.png 决定边缘融合精度；缺失会回退到硬编码椭圆 mask，
+    # 这是"面具感"最常见的原因，必须在自检里暴露出来
+    mask_cfg = abs_path(cfg, "paths", "mask_template")
+    mask_vendor = vendor / "assets" / "mask_template.png"
+    check("官方融合 mask 模板", mask_cfg.exists() or mask_vendor.exists(),
+          f"缺失将回退椭圆 mask，边缘精度下降；请放到 {mask_cfg} 或 {mask_vendor}")
 
     try:
         import cv2

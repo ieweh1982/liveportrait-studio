@@ -16,12 +16,12 @@ import cv2
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from src.compositor import LiveCompositor
-from src.portrait_adapter import PortraitAdapter
-from src.settings import ROOT, IS_WINDOWS, abs_path, load_settings, resolve_backend
-from src.telemetry import Telemetry
-from src.temporal import TemporalStabilizer
-from src.virtual_camera import OutputSink
+from lps.compositor import LiveCompositor
+from lps.portrait_adapter import PortraitAdapter
+from lps.settings import ROOT, IS_WINDOWS, abs_path, load_settings, resolve_backend
+from lps.telemetry import Telemetry
+from lps.temporal import TemporalStabilizer
+from lps.virtual_camera import OutputSink
 
 
 def main() -> int:
@@ -80,7 +80,7 @@ def main() -> int:
     vcap.set(cv2.CAP_PROP_FRAME_HEIGHT, int(cap_c.get("height", 720)))
     vcap.set(cv2.CAP_PROP_FPS, int(cap_c.get("target_fps", 30)))
     print(f"[studio] 摄像头 {int(vcap.get(3))}x{int(vcap.get(4))} | backend={backend}", flush=True)
-    print(f"[studio] 前 {args.warmup} 帧为校准，请保持中性表情、正视镜头；按 q 退出。", flush=True)
+    print(f"[studio] 前 {args.warmup} 帧为校准，请保持中性表情、正视镜头。", flush=True)
 
     frames, degraded_count = 0, 0
     try:
@@ -90,36 +90,37 @@ def main() -> int:
                 break
             t0 = time.time()
             if frames < args.warmup:
-                adapter.run(frame)
+                adapter.run(frame)  # 建立 src_lmk_pre / R_d_0 / vendor 平滑器初值
                 frames += 1
                 stabilizer.mark_ok()
                 continue
 
-            pts = compositor.detect(frame, adapter)
-            degraded = pts is None
+            # 官方 pipeline 每帧已经做过 face_analysis + landmark.predict，
+            # 这里直接复用它的 106 点和 dri_motion_info，不做第二次人脸检测
+            gen, motion, _lmk = adapter.run(frame)
+            pts = compositor.landmarks(adapter)
+            degraded = gen is None or pts is None
             mask_out = None
             out = frame
-            if pts is not None:
+            if not degraded:
                 pts_s, bad = stabilizer.smooth_landmarks(pts, t0)
-                pose = stabilizer.pose_estimate(pts_s)
+                pose = stabilizer.pose_from_motion(motion)
                 degraded = bad or pose > stabilizer.max_pose
                 if not degraded:
                     try:
                         geo = compositor.geometry(cv2.cvtColor(frame, cv2.COLOR_BGR2RGB), pts_s)
-                        gen = adapter.run(frame)
-                        if gen is not None:
-                            out, mask_out = compositor.paste(gen, frame, geo)
-                            stabilizer.mark_ok()
-                        else:
-                            degraded = True
+                        out, mask_out = compositor.paste(gen, frame, geo)
+                        stabilizer.mark_ok()
                     except Exception as e:
                         print(f"[studio] 合成异常，本帧降级: {e}", flush=True)
                         degraded = True
             out = stabilizer.stabilize(out, mask_out, degraded)
             if degraded:
                 degraded_count += 1
-            sink.send(out)
+            # 只统计推理 + 合成链路耗时；虚拟摄像头的 sleep_until_next_frame
+            # 会把帧率锁在 output.fps，不能算进 latency
             telemetry.tick(time.time() - t0, degraded)
+            sink.send(out)
             frames += 1
             if sink.quit_requested():
                 break

@@ -1,10 +1,20 @@
 # -*- coding: utf-8 -*-
-"""FasterLivePortrait 适配层：按官方真实 API 加载本地模型，不经过任何网络服务。"""
+"""FasterLivePortrait 适配层：按官方真实 API 加载本地模型，不经过任何网络服务。
+
+关键约定：
+- 本工程自身的包叫 `lps`，vendor 的包叫 `src`。绝不能把它们混进同一个
+  `sys.modules['src']`，否则 `from src.pipelines...` 会命中本工程目录而报
+  ModuleNotFoundError（tests/test_structure.py 有回归检查）。
+- `run()` 返回官方 `run()` 的第 4 个值 dri_motion_info 和 pipeline 的
+  src_lmk_pre（106 点关键点），供合成与姿态降级复用，避免二次人脸检测。
+"""
 from __future__ import annotations
 
 import os
 import sys
 from pathlib import Path
+
+import numpy as np
 
 
 class PortraitAdapter:
@@ -13,6 +23,11 @@ class PortraitAdapter:
                  rebuild_assets: bool = False):
         self.cfg, self.root, self.vendor = cfg, root, vendor
         self.backend = backend
+        self.frame_id = 0
+        self.fail_streak = 0
+        self.last_lmk = None
+        self.last_motion = None
+
         cfg_name = cfg["paths"]["trt_cfg"] if backend == "trt" else cfg["paths"]["onnx_cfg"]
         cfg_path = vendor / cfg_name
         if not cfg_path.exists():
@@ -24,7 +39,14 @@ class PortraitAdapter:
         # vendor 内部模型路径与 mask_crop_path 都是相对路径，必须切到 vendor 根
         self._cwd = os.getcwd()
         os.chdir(vendor)
+        try:
+            self._init_pipeline(cfg, cfg_name, source_path, template_path, rebuild_assets)
+        except Exception:
+            # 初始化失败也要还原工作目录，避免污染调用方
+            os.chdir(self._cwd)
+            raise
 
+    def _init_pipeline(self, cfg, cfg_name, source_path, template_path, rebuild_assets):
         from omegaconf import OmegaConf
         from src.pipelines.faster_live_portrait_pipeline import FasterLivePortraitPipeline
 
@@ -36,8 +58,9 @@ class PortraitAdapter:
         crop_override = p.pop("crop", {})
         self.pipe.update_cfg(p)
         self.pipe.update_cfg(crop_override)
-        print(f"[studio] backend={backend}, flag_stitching={infer.infer_params.flag_stitching}, "
+        print(f"[studio] backend={self.backend}, flag_stitching={infer.infer_params.flag_stitching}, "
               f"flag_pasteback={infer.infer_params.flag_pasteback}, "
+              f"flag_crop_driving_video={infer.infer_params.flag_crop_driving_video}, "
               f"src_scale={infer.crop_params.src_scale}", flush=True)
 
         if not source_path.exists():
@@ -77,22 +100,40 @@ class PortraitAdapter:
             if not ok:
                 raise RuntimeError(f"源图未检测到人脸: {source_path}")
             print("[studio] 在线 prepare_source 完成；建议运行 tools/build_assets.py 烘焙成模板", flush=True)
-        self.frame_id = 0
 
     def run(self, frame_bgr):
-        """返回 512x512 RGB 生成脸；无人脸时返回 None。"""
+        """返回 (512x512 RGB 生成脸, dri_motion_info, 106x2 关键点)；失败返回 (None,None,None)。
+
+        官方 run() 内部已用 face_analysis + landmark.predict 得到 src_lmk_pre，
+        直接复用它，不再做第二次人脸检测，保证驱动几何与贴回几何完全一致。
+        """
         try:
-            img_crop, out_crop, _pstbk, _motion = self.pipe.run(
+            img_crop, out_crop, _pstbk, motion = self.pipe.run(
                 frame_bgr,
                 self.pipe.src_imgs[0],
                 self.pipe.src_infos[0],
                 first_frame=(self.frame_id == 0),
+                realtime=True,
             )
         except Exception as e:
-            print(f"[studio] pipeline 异常: {e}", flush=True)
-            return None
+            self.fail_streak += 1
+            if self.fail_streak in (1, 10, 60) or self.fail_streak % 300 == 0:
+                print(f"[studio][WARN] pipeline 连续失败 {self.fail_streak} 帧: {e}", flush=True)
+            return None, None, None
+        self.fail_streak = 0
         self.frame_id += 1
-        return out_crop
+
+        lmk = getattr(self.pipe, "src_lmk_pre", None)
+        if lmk is not None:
+            lmk = np.asarray(lmk, dtype=np.float32)
+            if lmk.ndim != 2 or lmk.shape[1] != 2 or lmk.shape[0] != 106:
+                lmk = None
+            else:
+                lmk = lmk.copy()
+        self.last_lmk, self.last_motion = lmk, motion
+        if out_crop is None:
+            return None, None, None
+        return out_crop, motion, lmk
 
     def restore_cwd(self):
         os.chdir(self._cwd)

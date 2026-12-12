@@ -16,7 +16,7 @@ import numpy as np
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
-from src.settings import abs_path, load_settings
+from lps.settings import abs_path, load_settings
 
 
 def main() -> int:

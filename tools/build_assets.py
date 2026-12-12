@@ -20,7 +20,7 @@ import numpy as np
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
-from src.settings import abs_path, load_settings, resolve_backend
+from lps.settings import abs_path, load_settings, resolve_backend
 
 
 def qc_report(img_bgr: np.ndarray, pts: np.ndarray, out_dir: Path) -> str:

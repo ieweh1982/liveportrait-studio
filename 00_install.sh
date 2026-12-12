@@ -18,6 +18,9 @@ $PY -m pip install --upgrade pip
 echo "[2/4] 安装本工程依赖 ..."
 $PY -m pip install -r requirements-studio.txt
 $PY -m pip install onnxruntime omegaconf insightface scikit-image tqdm colorama munch
+# Mac 无 NVIDIA，装 CPU/MPS 版 torch 供 tools/build_assets.py 保存模板；
+# Windows 不要这样做，那里必须用 vendor 钉死的 CUDA 版 torch
+$PY -m pip install torch
 
 echo "[3/4] 准备 vendor 开源工程 ..."
 if [ ! -d "vendor/FasterLivePortrait/src" ]; then

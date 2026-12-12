@@ -72,7 +72,7 @@ temporal:
   one_euro_min_cutoff: 1.2
   one_euro_beta: 0.012
   flow_blend: 0.20         # 光流 warp 上一帧的混合比例（仅作用于脸部 mask 内）
-  hold_on_lost: 12         # 检测丢失后的渐变回退帧数
+  hold_on_lost: 12         # 检测丢失后冻结上一帧合成脸的帧数
   max_jump_px: 45          # 单帧关键点位移超过此值判定为抖动，走降级
   max_pose_deg: 65         # 估算头部偏转角上限，超过走降级
 

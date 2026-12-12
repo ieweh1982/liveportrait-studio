@@ -18,6 +18,8 @@
 |---|---|
 | `源图未检测到人脸` | 换正面、无遮挡、光线均匀的图；看 `out/source_qc.txt` |
 | `找不到推理配置` | 先跑 `00_install` |
+| `ModuleNotFoundError: No module named 'src.pipelines'` | 本工程包与 vendor 的 `src` 包撞名。本工程用 `lps/`，不要把它改回 `src/`；跑一次 `python -m unittest discover -s tests -v` 可验证 |
+| 画面完全没换脸，但程序不报错、一直打印 degraded | 关键点链路异常或模型推理连续失败。看控制台的 `[studio][WARN] pipeline 连续失败 N 帧`；确认 `checkpoints` 完整、`landmark` 模型已加载 |
 | `虚拟摄像头不可用` | 在 OBS 里点一次「启动虚拟摄像头」再关闭；或改用 `--mode window` + OBS 窗口捕获 |
 | `打不开摄像头` | 试 `--camera 1`；Windows 上检查摄像头隐私权限、是否被其它软件独占 |
 | macOS 上很慢 | 正常，Mac 无 NVIDIA GPU，ONNX CPU 只用于验证链路；实时直播在 Windows 跑 |
@@ -37,4 +39,4 @@
 
 ## 日志
 
-`logs/metrics_*.jsonl` 每 30 帧记录一条：`latency_ms`、`fps`、`vram_mb`、`degraded`。用这些数值判断是算力不足还是检测不稳，比肉眼看画面准。
+`logs/metrics_*.jsonl` 每 30 帧记录一条：`latency_ms`（推理+合成链路耗时）、`chain_fps`（链路理论上限）、`wall_fps`（真实出帧率，含虚拟摄像头节流）、`vram_mb`、`degraded`。`latency_ms` 不该随 `output.fps` 改变；若 `wall_fps` 明显低于 `chain_fps`，瓶颈在虚拟摄像头节流或 OBS 编码，而不是模型。

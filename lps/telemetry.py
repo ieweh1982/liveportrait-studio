@@ -14,6 +14,8 @@ class Telemetry:
         self.every = int(t.get("print_every", 60))
         self.save = bool(t.get("save_metrics", True))
         self.win = deque(maxlen=240)
+        self.wall_win = deque(maxlen=240)
+        self._last_tick = None
         self.frames = 0
         self.t0 = time.time()
         self.log_dir = Path(log_dir)
@@ -36,7 +38,17 @@ class Telemetry:
         except Exception:
             return None
 
+    def wall_fps(self) -> float:
+        """真实出帧帧率（含虚拟摄像头节流），与链路理论上限分开看。"""
+        if not self.wall_win:
+            return 0.0
+        return 1.0 / max(sum(self.wall_win) / len(self.wall_win), 1e-6)
+
     def tick(self, elapsed: float, degraded: bool = False) -> None:
+        now = time.time()
+        if self._last_tick is not None:
+            self.wall_win.append(now - self._last_tick)
+        self._last_tick = now
         self.win.append(elapsed)
         self.frames += 1
         if self.save and self.frames % 30 == 0:
@@ -44,7 +56,8 @@ class Telemetry:
                 "ts": round(time.time() - self.t0, 3),
                 "frame": self.frames,
                 "latency_ms": round(elapsed * 1000, 2),
-                "fps": round(1.0 / max(sum(self.win) / len(self.win), 1e-6), 1),
+                "chain_fps": round(1.0 / max(sum(self.win) / len(self.win), 1e-6), 1),
+                "wall_fps": round(self.wall_fps(), 1),
                 "vram_mb": round(self.vram_mb() or 0, 1),
                 "degraded": degraded,
             }
@@ -54,7 +67,8 @@ class Telemetry:
             avg = sum(self.win) / len(self.win)
             vram = self.vram_mb()
             print(
-                f"[studio] frame={self.frames} fps={1.0 / max(avg, 1e-6):.1f} "
+                f"[studio] frame={self.frames} wall_fps={self.wall_fps():.1f} "
+                f"chain_fps={1.0 / max(avg, 1e-6):.1f} "
                 f"latency={avg * 1000:.1f}ms"
                 + (f" vram={vram:.0f}MB" if vram else "")
                 + (" (degraded)" if degraded else ""),

@@ -26,7 +26,8 @@ LivePortraitStudio/
 ├── 99_verify.bat / .sh         环境自检
 ├── config/studio.yaml         全部可调参数
 ├── live_studio.py              主程序
-├── src/
+├── tests/                      回归测试（标准库即可跑，装了 numpy/cv2 会多跑 5 项）
+├── lps/                        本工程自身的包（不能叫 src，会与 vendor 的 src 包冲突）
 │   ├── portrait_adapter.py    FasterLivePortrait 官方 API 适配 + 预烘焙模板加载
 │   ├── compositor.py          把生成脸贴回【摄像头真实画面】
 │   ├── temporal.py             One-Euro 滤波 / 光流稳定 / 降级回退
@@ -58,7 +59,9 @@ FasterLivePortrait 的 `paste_back` 是把生成脸贴回**源照片**（`I_p_ps
 ### (3) 稳定性不靠堆模型，靠时序层
 - 106/478 关键点做 One-Euro 滤波（低延迟、静止不漂移）
 - 光流把上一帧 warp 到当前帧，只在脸部 mask 内做 20% 混合，压掉逐帧闪烁
-- 检测丢失 / 关键点跳变 / 偏转角超限 → 渐变回退到真实摄像头画面，不硬跳变
+- 检测丢失 / 关键点跳变 / 偏转角超限 → **冻结上一帧合成脸**（不露真人），持续丢失才缓慢回退并告警
+- 姿态降级读官方 `dri_motion_info` 的 pitch/yaw/roll，低头抬头也纳入判定
+- 只做一次人脸检测：复用官方 `landmark.predict` 的 106 点，驱动几何与贴回几何完全一致
 - LAB 色彩 + gamma 匹配生成脸与现场光照，消除"脸和脖子色差"
 
 ---
@@ -130,7 +133,19 @@ bash 02_start_live.sh
 
 ---
 
-## 5. 调参入口
+## 5. 回归测试
+
+`99_verify.bat / .sh` 已内置，也可单独跑（不需要 GPU、不需要 vendor、不需要网络）：
+
+```bash
+.venv/bin/python -m unittest discover -s tests -v      # Windows 用 .venv\Scripts\python.exe
+```
+
+结构测试覆盖：包命名冲突、`from src.` 引用白名单、全部 Python 编译、`.bat` CRLF / `.sh` LF、关键文件与配置项存在性。装了 numpy + opencv 后还会跑时序滤波、姿态解析、降级冻结、关键点形状校验等 5 项数学测试。
+
+---
+
+## 6. 调参入口
 
 全部在 `config/studio.yaml`：
 
